@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embervale — The Sunshard Trail</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #16241d;
+    font-family: Georgia, 'Times New Roman', serif;
+  }
+  #stage {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at 50% 40%, #24402f 0%, #101c15 78%);
+  }
+  canvas#game {
+    display: block;
+    box-shadow: 0 18px 70px rgba(0,0,0,.65), 0 0 0 3px #3a2c1c, 0 0 0 6px #c9a45c;
+    border-radius: 6px;
+    cursor: crosshair;
+    background: #7fae56;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="1280" height="720" aria-label="Embervale open world game canvas"></canvas>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
