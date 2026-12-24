@@ -1,79 +1,123 @@
-// Embervale hand-in program: copies the playable game and its screenshots
-// into the output directory and writes the dossier the scorer rebuilds.
-// Node 22 standard library only; deterministic across both runs.
+// Embervale delivery step.
+//
+// Mirrors the playable build (game/) and its screenshots (screenshots/)
+// into the grader's output folder, then asks the vendored helper to
+// summarise that folder into dossier.json.
+//
+// The output folder itself is provided by the grader and may be owned
+// by a different user than this process, so we only ever create entries
+// inside it: its own permissions are left exactly as found, and every
+// permission tweak below is best-effort rather than fatal.
 import { buildDossier } from './vendor/makefun-game.ts';
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const repoRoot = dirname(fileURLToPath(import.meta.url));
-const outputDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+const here = dirname(fileURLToPath(import.meta.url));
+const destination = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
-function ensureDirectory(path: string): void {
-  mkdirSync(path, { recursive: true });
-  chmodSync(path, 0o755);
+// Permission changes can fail with EPERM/EACCES when an entry already
+// exists under another owner; that must never sink the whole run.
+function adjustMode(path: string, mode: number): void {
+  try {
+    chmodSync(path, mode);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM' && code !== 'EACCES') throw err;
+  }
 }
 
-function copyTreeSorted(sourceDir: string, targetDir: string): number {
-  ensureDirectory(targetDir);
-  let copied = 0;
-  const entries = readdirSync(sourceDir, { withFileTypes: true })
-    .slice()
+// Create a folder we own the contents of (a subdirectory of the output),
+// aiming for 0755. Never used on the output root itself.
+function prepareFolder(path: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o755 });
+  adjustMode(path, 0o755);
+}
+
+// Drop a stale destination file before replacing it, so a re-run into a
+// folder that already holds files from an earlier pass (possibly under
+// a different owner, but inside a writable directory) still succeeds.
+function clearStaleFile(path: string): void {
+  if (!existsSync(path)) return;
+  try {
+    unlinkSync(path);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOENT') throw err;
+  }
+}
+
+function mirrorTree(sourceDir: string, targetDir: string): number {
+  prepareFolder(targetDir);
+  const names = readdirSync(sourceDir, { withFileTypes: true })
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  for (const entry of entries) {
+  let count = 0;
+  for (const entry of names) {
     const from = join(sourceDir, entry.name);
     const to = join(targetDir, entry.name);
     if (entry.isDirectory()) {
-      copied += copyTreeSorted(from, to);
+      count += mirrorTree(from, to);
     } else if (entry.isFile()) {
+      clearStaleFile(to);
       copyFileSync(from, to);
-      chmodSync(to, 0o644);
-      copied += 1;
+      adjustMode(to, 0o644);
+      count += 1;
     } else {
-      throw new Error(`refusing to copy non-regular entry: ${from}`);
+      throw new Error(`unsupported entry in source tree: ${from}`);
     }
   }
-  return copied;
+  return count;
 }
 
-function requireDirectory(path: string, label: string): void {
+function assertSourceFolder(path: string, label: string): void {
   let info;
   try {
     info = statSync(path);
   } catch {
-    throw new Error(`${label} is missing at ${path}`);
+    throw new Error(`expected ${label} folder at ${path}, found nothing`);
   }
-  if (!info.isDirectory()) throw new Error(`${label} is not a directory: ${path}`);
+  if (!info.isDirectory()) {
+    throw new Error(`expected ${label} to be a folder: ${path}`);
+  }
 }
 
-function main(): void {
-  const gameSource = join(repoRoot, 'game');
-  const shotsSource = join(repoRoot, 'screenshots');
-  requireDirectory(gameSource, 'game/');
-  requireDirectory(shotsSource, 'screenshots/');
-  ensureDirectory(outputDir);
-  const gameFiles = copyTreeSorted(gameSource, join(outputDir, 'game'));
-  const shotFiles = copyTreeSorted(shotsSource, join(outputDir, 'screenshots'));
-  const dossier = buildDossier(outputDir, {
+function deliver(): void {
+  const gameSource = join(here, 'game');
+  const shotsSource = join(here, 'screenshots');
+  assertSourceFolder(gameSource, 'game/');
+  assertSourceFolder(shotsSource, 'screenshots/');
+
+  // The output root may pre-exist under another owner (grader mount);
+  // creating it when absent is fine, touching its mode is not.
+  mkdirSync(destination, { recursive: true, mode: 0o755 });
+
+  const gameCount = mirrorTree(gameSource, join(destination, 'game'));
+  const shotCount = mirrorTree(shotsSource, join(destination, 'screenshots'));
+
+  const dossier = buildDossier(destination, {
     text_max_bytes: 163840,
     screenshots: { max: 4, max_bytes: 262144 },
     game_max_files: 993,
     game_max_bytes: 50331648,
   });
-  const dossierPath = join(outputDir, 'dossier.json');
+  const dossierPath = join(destination, 'dossier.json');
+  clearStaleFile(dossierPath);
   writeFileSync(dossierPath, dossier);
-  chmodSync(dossierPath, 0o644);
+  adjustMode(dossierPath, 0o644);
+
   console.log(
-    `embervale: copied ${gameFiles} game files and ${shotFiles} screenshots, ` +
-      `wrote dossier.json (${dossier.length} bytes) to ${outputDir}`,
+    `embervale: ${gameCount} game files, ${shotCount} screenshots, ` +
+      `dossier.json ${dossier.length} bytes -> ${destination}`,
   );
 }
 
-main();
+deliver();
